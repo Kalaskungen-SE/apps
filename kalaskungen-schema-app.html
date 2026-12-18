@@ -467,15 +467,15 @@ function parseExcel(buffer){
 
 function parseKalaskungenRows(rows, ws){
   // ── First pass: detect finalized (green) vs planning (red) weeks via cell fill colors ──
-  const weekColorStatus = {}; // weekNum → 'green' | 'red'
+  const weekColorStatus = {}; // veckans ordningsnummer i filen → 'green' | 'red'
   if(ws && ws['!ref']){
     const range = XLSX.utils.decode_range(ws['!ref']);
-    let scanWeek = null;
+    let scanWeek = null; let hdrCount = 0;
     for(let ri = range.s.r; ri <= range.e.r; ri++){
       const c0cell = ws[XLSX.utils.encode_cell({r:ri, c:0})];
       const c0val  = c0cell ? safeStr(c0cell.v) : '';
       const wm2    = c0val.match(/^Vecka\s+(\d+)/i);
-      if(wm2) scanWeek = parseInt(wm2[1]);
+      if(wm2) scanWeek = hdrCount++; // nyckel = veckans ordning i filen, inte veckonummer
       if(scanWeek !== null){
         for(let ci = range.s.c; ci <= range.e.c; ci++){
           const rgb = getCellFillRGB(ws[XLSX.utils.encode_cell({r:ri, c:ci})]);
@@ -496,6 +496,7 @@ function parseKalaskungenRows(rows, ws){
   let weekMonday = null;
   let weekNum    = null;
   let weekOK     = true; // is current week finalized?
+  let hdrIdx     = -1;
 
   for(let r = 0; r < rows.length; r++){
     const row = rows[r] || [];
@@ -503,12 +504,13 @@ function parseKalaskungenRows(rows, ws){
     if(!c0) continue;
 
     // ── Week header — tolererar saknad avslutande parentes ──
+    if(/^Vecka\s+(\d+)/i.test(c0)) hdrIdx++;
     const wm = c0.match(/^Vecka\s+(\d+)\s*\(([^)]+)\)?/i);
     if(wm){
       weekNum    = parseInt(wm[1]);
-      weekMonday = parseWeekStart(safeStr(wm[2]), weekNum);
+      weekMonday = parseWeekStart(safeStr(wm[2]), weekNum, weekMonday);
       // Finalized = green marker, or no color info at all (fallback: show all)
-      weekOK     = !hasColorInfo || weekColorStatus[weekNum] === 'green';
+      weekOK     = !hasColorInfo || weekColorStatus[hdrIdx] === 'green';
 
       // Detect employee columns
       const det = [];
@@ -581,7 +583,7 @@ function parseKalaskungenRows(rows, ws){
 }
 
 // ── Parse "2-6 mars" / "30 mars-3 april" / "31 aug-4 sep" → Monday Date ──
-function parseWeekStart(str, isoWeek){
+function parseWeekStart(str, isoWeek, prevMonday){
   if(!str) return null;
   str = str.trim();
   let day = 0, month = 0;
@@ -591,18 +593,22 @@ function parseWeekStart(str, isoWeek){
   // "D månad-..." cross month
   if(!month){ m = str.match(/^(\d+)\s+([a-zåäö]+)/i); if(m){ day=parseInt(m[1]); month=SV_MONTH_MAP[m[2].toLowerCase()]||0; } }
   if(!day || !month) return null;
-  return buildDate(day, month, isoWeek);
+  return buildDate(day, month, isoWeek, prevMonday);
 }
 
-function buildDate(day, month, isoWeek){
+function buildDate(day, month, isoWeek, prevMonday){
+  // Välj rätt år: datumet ska ligga i rätt ISO-vecka, helst vara en måndag,
+  // och ligga närmast veckan efter föregående vecka i Excel-filen (hanterar årsskiftet).
   const yr = new Date().getFullYear();
-  for(const y of [yr, yr+1, yr-1]){
-    try{
-      const d = new Date(y, month-1, day);
-      if(!isNaN(d) && getISOWeek(d) === isoWeek) return d;
-    }catch(e){}
+  const target = prevMonday ? prevMonday.getTime() + 7*86400000 : Date.now();
+  let best = null, bestScore = Infinity;
+  for(const y of [yr-1, yr, yr+1, yr+2]){
+    const d = new Date(y, month-1, day);
+    if(isNaN(d) || getISOWeek(d) !== isoWeek) continue;
+    const score = (d.getDay() === 1 ? 0 : 1e13) + Math.abs(d.getTime() - target);
+    if(score < bestScore){ best = d; bestScore = score; }
   }
-  return new Date(new Date().getFullYear(), month-1, day);
+  return best || new Date(yr, month-1, day);
 }
 
 function getISOWeek(d){
@@ -848,7 +854,8 @@ function renderMonth(){
 
   // Build tidbank table for the month
   const monthWeeks = weeks.map(wg => {
-    const tbKey = `${wg.wn}-${y}`;
+    const d0 = wg.days[0]; const mon = new Date(d0); mon.setDate(d0.getDate() - (d0.getDay()+6)%7);
+    const tbKey = `${wg.wn}-${mon.getFullYear()}`;
     const tb    = (tidbankData[tbKey]||{})[currentEmp] || {};
     return { wn: wg.wn, ...tb };
   });
