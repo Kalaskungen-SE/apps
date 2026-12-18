@@ -287,7 +287,7 @@ function parseKalaskungenRows(rows){
     const wm=c0.match(/^Vecka\s+(\d+)\s*\(([^)]+)\)?/i);
     if(wm){
       weekNum=parseInt(wm[1]);
-      weekMonday=parseWeekStart(safeStr(wm[2]),weekNum);
+      weekMonday=parseWeekStart(safeStr(wm[2]),weekNum,weekMonday);
       const det=[];
       for(let c=0;c<row.length-1;c++){
         const v=safeStr(row[c]),nxt=safeStr(row[c+1]);
@@ -326,19 +326,29 @@ function parseKalaskungenRows(rows){
   return { schedule, tidbank, emps:empSet };
 }
 
-function parseWeekStart(str,isoWeek){
+function parseWeekStart(str,isoWeek,prevMonday){
   if(!str) return null; str=str.trim();
   let m=str.match(/^(\d+)-\d+\s+([a-zåäö]+)/i)||str.match(/^(\d+)\s+([a-zåäö]+)/i);
   if(!m) return null;
   const day=parseInt(m[1]),month=SV_MONTH_MAP[m[2].toLowerCase()]||0;
   if(!month) return null;
-  return buildDate(day,month,isoWeek);
+  return buildDate(day,month,isoWeek,prevMonday);
 }
-function buildDate(day,month,isoWeek){
-  const yr=new Date().getFullYear();
-  for(const y of [yr,yr+1,yr-1]){ try{ const d=new Date(y,month-1,day); if(!isNaN(d)&&getISOWeek(d)===isoWeek) return d; }catch(e){} }
-  return new Date(new Date().getFullYear(),month-1,day);
+function buildDate(day, month, isoWeek, prevMonday){
+  // Välj rätt år: datumet ska ligga i rätt ISO-vecka, helst vara en måndag,
+  // och ligga närmast veckan efter föregående vecka i Excel-filen (hanterar årsskiftet).
+  const yr = new Date().getFullYear();
+  const target = prevMonday ? prevMonday.getTime() + 7*86400000 : Date.now();
+  let best = null, bestScore = Infinity;
+  for(const y of [yr-1, yr, yr+1, yr+2]){
+    const d = new Date(y, month-1, day);
+    if(isNaN(d) || getISOWeek(d) !== isoWeek) continue;
+    const score = (d.getDay() === 1 ? 0 : 1e13) + Math.abs(d.getTime() - target);
+    if(score < bestScore){ best = d; bestScore = score; }
+  }
+  return best || new Date(yr, month-1, day);
 }
+
 function getISOWeek(d){ const dt=new Date(d); dt.setHours(0,0,0,0); dt.setDate(dt.getDate()+3-(dt.getDay()+6)%7); const w1=new Date(dt.getFullYear(),0,4); return 1+Math.round(((dt-w1)/86400000-3+(w1.getDay()+6)%7)/7); }
 function fmtKey(d){ return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; }
 function pad(n){ return String(n).padStart(2,'0'); }
@@ -542,7 +552,7 @@ function renderMonth(){
   });
 
   // Month tidbank summary (last week of month)
-  const monthWeeks=weeks.map(wg=>{ const tbKey=`${wg.wn}-${y}`; const tb=tidbankData[tbKey]||{}; return {wn:wg.wn,tb}; });
+  const monthWeeks=weeks.map(wg=>{ const d0=wg.days[0]; const mon=new Date(d0); mon.setDate(d0.getDate()-(d0.getDay()+6)%7); const tbKey=`${wg.wn}-${mon.getFullYear()}`; const tb=tidbankData[tbKey]||{}; return {wn:wg.wn,tb}; });
   let tbHtml='';
   employees.forEach(emp=>{
     const col=colorMap[emp];
